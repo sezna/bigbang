@@ -1,88 +1,51 @@
-extern crate bigbang;
-use bigbang::{AsEntity, GravTree, Responsive, SimulationResult};
+//! A disc of light particles orbiting a heavy body, moved by gravity alone.
 
-#[derive(Clone, PartialEq)]
-struct Entity {
-    x: f64,
-    y: f64,
-    z: f64,
-    vx: f64,
-    vy: f64,
-    vz: f64,
+use bigbang::{AsEntity, GravTree, Integrate, Vec3};
+
+#[derive(AsEntity, Integrate)]
+struct Particle {
+    position: Vec3,
+    velocity: Vec3,
     radius: f64,
     mass: f64,
 }
 
-impl AsEntity for Entity {
-    fn as_entity(&self) -> bigbang::Entity {
-        bigbang::Entity {
-            x: self.x,
-            y: self.y,
-            z: self.z,
-            vx: self.vx,
-            vy: self.vy,
-            vz: self.vz,
-            radius: self.radius,
-            mass: self.mass,
-        }
-    }
-}
-
-impl Responsive for Entity {
-    fn respond(&self, simulation_result: SimulationResult<Entity>, time_step: f64) -> Self {
-        let (ax, ay, _az) = simulation_result.gravitational_acceleration;
-        let (x, y, z) = (self.x, self.y, self.z);
-        let (mut vx, mut vy, mut vz) = (self.vx, self.vy, self.vz);
-        let self_mass = if self.radius < 1. { 0.5 } else { 105. };
-        // calculate the collisions
-        for other in simulation_result.collisions.clone() {
-            let other_mass = if other.radius < 1. { 0.5 } else { 105. };
-            let mass_coefficient_v1 = (self_mass - other_mass) / (self_mass + other_mass);
-            let mass_coefficient_v2 = (2f64 * other_mass) / (self_mass + other_mass);
-            vx = (mass_coefficient_v1 * vx) + (mass_coefficient_v2 * other.vx);
-            vy = (mass_coefficient_v1 * vy) + (mass_coefficient_v2 * other.vy);
-            vz = (mass_coefficient_v1 * vz) + (mass_coefficient_v2 * other.vz);
-        }
-        vx += ax * time_step;
-        vy += ay * time_step;
-        Entity {
-            vx,
-            vy,
-            vz,
-            x: x + (vx * time_step),
-            y: y + (vy * time_step),
-            z: z + (vz * time_step),
-            radius: self.radius,
-            mass: self.mass,
-        }
-    }
-}
-
 fn main() {
-    let mut vec_that_wants_to_be_a_kdtree: Vec<Entity> = Vec::new();
-    for i in 0..10_000 {
-        vec_that_wants_to_be_a_kdtree.push(Entity {
-            x: i as f64,
-            y: i as f64,
-            z: i as f64,
-            vx: i as f64,
-            vy: i as f64,
-            vz: i as f64,
-            mass: 5.,
-            radius: 5.,
-        });
-    }
+    let center = Particle {
+        position: Vec3::ZERO,
+        velocity: Vec3::ZERO,
+        radius: 1.,
+        mass: 1000.,
+    };
+    let mut particles = vec![center];
+    particles.extend((0..5000).map(|_| {
+        let distance = rand::random_range(20.0..100.0);
+        let (sin, cos) = rand::random_range(0.0..std::f64::consts::TAU).sin_cos();
+        // The speed of a circular orbit.
+        let speed = (1000.0_f64 / distance).sqrt();
+        Particle {
+            position: Vec3::new(cos, sin, 0.) * distance,
+            velocity: Vec3::new(-sin, cos, 0.) * speed,
+            radius: 0.1,
+            mass: 0.001,
+        }
+    }));
 
-    let mut test_tree = GravTree::new(
-        &mut vec_that_wants_to_be_a_kdtree,
-        0.2,
-        3,
-        0.2,
-        bigbang::CalculateCollisions::Yes,
-    );
+    let mut tree = GravTree::builder(0.05)
+        .softening(0.1)
+        .build(particles)
+        .expect("all settings and entities are valid");
 
-    for i in 0..20 {
-        println!("time step: {}", i);
-        test_tree = test_tree.time_step();
+    let start = tree.diagnostics().total_energy();
+    let mut time = 0.;
+    for step in 1..=200 {
+        time += tree.leapfrog_step_adaptive(0.03, 1e-5..=0.05);
+        if step % 20 == 0 {
+            let energy = tree.diagnostics().total_energy();
+            println!(
+                "step {step}: time {time:.2}, energy {energy:.3} ({:+.1e} relative to the start)",
+                energy / start - 1.
+            );
+        }
     }
 }

@@ -1,3 +1,3 @@
-# Bigbang Derive
+# bigbang_derive
 
-This crate houses the bigbang derive proc macro which implements `AsEntity` for a struct which contains the fields 
+The derive macros for the `AsEntity` and `Integrate` traits of [bigbang](https://crates.io/crates/bigbang). That crate re-exports them, so you do not need to depend on this one.

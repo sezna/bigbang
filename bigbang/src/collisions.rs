@@ -1,42 +1,23 @@
-//! This module contains functions to be used for collision calculations.
-//! You do not need to use these, they are provided merely for convenience.
-//! All of the functions follow the format of:
-//!  > Given two `T: AsEntity` `p1` and `p2` and some parameters, return the acceleration vector being
-//! > exerted from the collision
+//! Functions for calculating the effect of collisions.
+//!
+//! You do not need to use these; they are provided for convenience. Each takes two entities and
+//! some parameters and returns the acceleration that the collision exerts on the first one.
 
-use crate::as_entity::AsEntity;
+use crate::{AsEntity, Vec3};
 
-/// Uses [Hooke's law](https://en.wikipedia.org/wiki/Hooke%27s_law) exerting an outwards force
-/// proportional to the amount of overlap when two entities are overlapping.
-/// The argument `stiffness` refers to the stiffness coefficient applied to the overlapping value.
-pub fn soft_body<T>(p1: &T, p2: &T, stiffness: f64) -> (f64, f64, f64)
-where
-    T: AsEntity,
-{
+/// Uses [Hooke's law](https://en.wikipedia.org/wiki/Hooke%27s_law) to push `p1` away from `p2` with
+/// a force proportional to how much they overlap. `stiffness` is the force per unit of overlap.
+///
+/// Returns zero if the two do not overlap, if they have the same position (there is no direction
+/// to push in), or if `p1` has no mass.
+pub fn soft_body<T: AsEntity>(p1: &T, p2: &T, stiffness: f64) -> Vec3 {
     let p1 = p1.as_entity();
     let p2 = p2.as_entity();
-    // calculate the overlap of the two particles
-    let distance = p1.distance(&p2);
-    let radii_sum = p1.radius + p2.radius;
-    // if the distance is greater than the radii combined, then there actually was no collision and
-    // we can return early.
-    if distance >= radii_sum {
-        return (p1.vx, p1.vy, p1.vz);
+    let away = p1.position - p2.position;
+    let distance = away.length();
+    let overlap = p1.radius + p2.radius - distance;
+    if overlap <= 0. || distance == 0. || p1.mass == 0. {
+        return Vec3::ZERO;
     }
-    let overlap = radii_sum - distance;
-    let force = stiffness * overlap;
-    let acceleration_scalar = force / p1.mass;
-    let (unit_x, unit_y, unit_z) = unit_vector(&p2.distance_vector(&p1));
-    (
-        unit_x * acceleration_scalar,
-        unit_y * acceleration_scalar,
-        unit_z * acceleration_scalar,
-    )
-}
-
-/// Utility function to turn a vector into a unit vector.
-fn unit_vector(vec: &(f64, f64, f64)) -> (f64, f64, f64) {
-    let (x, y, z) = vec;
-    let length = f64::sqrt((x * x) + (y * y) + (z * z));
-    (x / length, y / length, z / length)
+    (away / distance) * (stiffness * overlap / p1.mass)
 }

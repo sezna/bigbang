@@ -1,6 +1,3 @@
 [workspace]
-members = [
-	"bigbang",
-	"bigbang_derive",
-	"examples"
-]
+resolver = "2"
+members = ["bigbang", "bigbang_derive", "examples"]

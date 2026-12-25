@@ -1,88 +1,133 @@
-![docs.rs](https://docs.rs/bigbang/badge.svg)
-![crates.io](https://img.shields.io/crates/v/bigbang.svg)
-[![Build Status](https://travis-ci.org/sezna/bigbang.svg?branch=master)](https://travis-ci.org/sezna/bigbang)
+# bigbang
+
+[![docs.rs](https://docs.rs/bigbang/badge.svg)](https://docs.rs/bigbang)
+[![crates.io](https://img.shields.io/crates/v/bigbang.svg)](https://crates.io/crates/bigbang)
+
+Gravitational n-body simulation with collisions, for your own types.
+
 _Have you used this project in your work? I'd love to hear about it and work with you. Email me at [alex@alex-hansen.com](mailto:alex@alex-hansen.com)._
 
-# About the project
-This is a project in re-implementing a C++ particle simulation in Rust for speed comparison purposes. I originally created this tree at Trinity University with Dr. Mark Lewis around 2015. Rust changed a lot in the following years, and so I re-wrote it in 2019. 
+![example in 3d](https://raw.githubusercontent.com/sezna/bigbang/master/bigbang/3d_example.gif)
 
+bigbang puts your entities in a k-d tree. Distant groups are treated as a whole, so a step takes far less than the n² calculations that adding up all pairs would. The work is spread over all processor cores.
 
-![example in 3d](./3d_example.gif)
-_3d websocket-based simulation is available in the examples directory and was provided by [Casey Primozic](https://cprimozic.net/)._
+I originally created this tree in C++ at Trinity University with Dr. Mark Lewis around 2015, and re-wrote it in Rust in 2019 to compare their speed.
 
-# What exactly does it do?
-It constructs a spatial k-dimensional tree (3 dimensions) and optimally calculates gravitational acceleration forces and collisions.
+## Gravity only
 
-# Getting started with bigbang
-## Implementing the `AsEntity` and `Responsive` traits
-In order to use your arbitrary type inside this tree, your struct must be `AsEntity + Responsive + Clone + Send + Sync`. I'd like to eventually get rid of the `Clone` requirement, but currently the tree works in an immutable way where each time step an entirely new tree is constructed with the gravitational acceleration applied to it. This makes parallelism easier to reason about and safer, and requires `Clone`. `Send` and `Sync` are required for the parallelism. 
-
-`AsEntity` requires that you represent your struct as a gravitational entity, which entails providing velocity and position vectors, as well as a radius and a mass (all bodies are spheres in this simulation). 
-
-The real meat and potatoes you must implement is the trait `Responsive`. This trait defines how your struct responds to the simulation's results at every time step. 
+Derive `AsEntity` and `Integrate`, build a tree, and call `leapfrog_step`:
 
 ```rust
-impl bigbang::AsEntity for MyStruct {
-    fn as_entity(&self) -> bigbang::Entity;
+use bigbang::{AsEntity, GravTree, Integrate, Vec3};
+
+#[derive(AsEntity, Integrate)]
+struct Planet {
+    name: &'static str,
+    position: Vec3,
+    velocity: Vec3,
+    radius: f64,
+    mass: f64,
 }
 
-impl bigbang::Responsive for MyStruct {
-    fn respond(&self, simulation_result: bigbang::SimulationResult, time_step: f64) -> Self;
+let planets = vec![
+    Planet {
+        name: "sun",
+        position: Vec3::ZERO,
+        velocity: Vec3::ZERO,
+        radius: 0.1,
+        mass: 1000.,
+    },
+    Planet {
+        name: "earth",
+        position: Vec3::new(10., 0., 0.),
+        velocity: Vec3::new(0., 10., 0.),
+        radius: 0.01,
+        mass: 0.003,
+    },
+];
+
+let time_step = 0.001;
+let mut tree = GravTree::builder(time_step).build(planets)?;
+let energy = tree.diagnostics().total_energy();
+for _ in 0..1000 {
+    tree.leapfrog_step();
 }
+
+let earth = &tree.entities()[1];
+assert_eq!(earth.name, "earth");
+// It is still on its circular orbit, and no energy was lost.
+assert!((earth.position.length() - 10.).abs() < 0.01);
+assert!((tree.diagnostics().total_energy() / energy - 1.).abs() < 1e-6);
+# Ok::<(), bigbang::BuildError>(())
 ```
 
-`as_entity` must take your struct and return it as a gravitational entity consisting of a velocity vector, a position vector, a radius, and a mass:
+`Integrate` and `AsEntity` can be derived for structs with `f64` fields `radius` and `mass`, and either `Vec3` fields `position` and `velocity`, or `f64` fields `x`, `y`, `z`, `vx`, `vy` and `vz`. You can also implement them by hand.
+
+To let the size of the steps follow what is happening, use `leapfrog_step_adaptive`. If entities can come very close to each other, also set `softening` on the builder.
+
+## Collisions, or anything else
+
+Implement `Responsive` to decide what happens to an entity at each step. You get its gravitational acceleration and the entities it overlaps with, and return what it becomes:
+
 ```rust
-struct MyEntity {
-    pub vx: f64,
-    pub vy: f64,
-    pub vz: f64,
-    pub x: f64,
-    pub y: f64,
-    pub z: f64,
-    pub radius: f64,
-    pub mass: f64,
+use bigbang::{
+    collisions::soft_body, integrators::semi_implicit_euler, AsEntity, GravTree, Integrate,
+    Responsive, SimulationResult, Vec3,
+};
+
+#[derive(Clone, AsEntity, Integrate)]
+struct Ball {
+    position: Vec3,
+    velocity: Vec3,
+    radius: f64,
+    mass: f64,
 }
-```
 
-If your struct has these fields and they are named this way already, you can derive the `AsEntity` trait.
-
-```rust
-use bigbang::AsEntity;
-#[derive(AsEntity)]
-struct MyEntity {
-    pub vx: f64, // because these fields are named 
-    pub vy: f64, // the standard way, the same as in
-    pub vz: f64, // the `AsEntity` trait, we can use
-    pub x: f64,  // the automatic derive.
-    pub y: f64,
-    pub z: f64,
-    pub radius: f64,
-    pub mass: f64,
+impl Responsive for Ball {
+    fn respond(&self, result: SimulationResult<Self>, time_step: f64) -> Self {
+        let mut acceleration = result.gravitational_acceleration;
+        for other in &result.collisions {
+            // Push overlapping balls apart.
+            acceleration += soft_body(self, other.entity, 50.);
+        }
+        let (position, velocity) = semi_implicit_euler(self, acceleration, time_step);
+        let mut next = self.clone();
+        next.set_motion(position, velocity);
+        next
+    }
 }
+
+let ball = |x| Ball {
+    position: Vec3::new(x, 0., 0.),
+    velocity: Vec3::ZERO,
+    radius: 1.,
+    mass: 1.,
+};
+let mut tree = GravTree::builder(0.01).build(vec![ball(0.), ball(1.)])?;
+tree.advance();
+// They overlapped, so they are moving apart.
+assert!(tree.entities()[0].velocity.x < 0.);
+assert!(tree.entities()[1].velocity.x > 0.);
+# Ok::<(), bigbang::BuildError>(())
 ```
 
-`respond(&self, simulation_result: SimulationResult, time_step: f64) -> Self` allows the user to decide how to respond to the simulation results. There are examples of this throughout the `examples` directory, as well as some helper collision calculation functions in the `collisions` module.
+`advance` changes the simulation in place. `time_step` returns a new one and keeps the old.
 
-## Starting the Simulation
-Now that you have a compliant type with sufficient trait implementations, you may construct a vector with the starting positions for all of these entities. Pass a mutable reference to that vector and a _time\_step_ coefficent into `GravTree::new()` and you'll be off to the races:
-```rust
-use bigbang::{ GravTree, AsEntity };
+## Settings
 
-struct MyEntity { ... }
+| Builder method | Default | Meaning |
+| --- | --- | --- |
+| `theta` | 0.5 | A group is approximated when its size divided by its distance is less than this. 0 is exact and slow. |
+| `multipole` | `Quadrupole` | How groups are approximated. `Monopole` is slightly faster and much less accurate. |
+| `gravitational_constant` | 1 | In your units of mass, length and time. |
+| `softening` | 0 | Limits the force between entities that are very close. |
+| `collisions` | `true` | Whether to look for collisions in `advance` and `time_step`. |
+| `max_entities` | 8 | Size of the leaves of the tree. This affects speed. |
 
-impl AsEntity for MyEntity { ... }
+## Examples
 
-impl Responsive for MyEntity { ... }
+The [examples](https://github.com/sezna/bigbang/tree/master/examples) include simulations you can watch in your browser.
 
-let mut my_vec:Vec<MyEntity> = vec![entity1, entity2, entity3];
-let grav_tree = GravTree::new(&my_vec, 0.2);
+## Upgrading from 0.0.11
 
-```
-
-The _time\_step_ coefficient is later passed into `respond()`. It can be used to effectively control the granularity of the simulation, i.e. how much each simulation frame actually impacts the movement of the entities. A smaller _time\_step_ will result in a more granular, more precise simulation. You'll probably have to play around with the constants a little bit to find something ideal for your use case. In order to advance the simulation, call `grav_tree.time_step()`. 
-
-See the examples directory for a minimalist working example.
-
-# C/C++ Interface
-There used to be a robust C/C++ interface for this library, but it was difficult to maintain with rapid API changes during development. If you were using this FFI, and would like for it to be re-introduced, please [contact me](mailto:alex@alex-hansen.com) and I will help you set it up. Otherwise, FFI is on hold until this crate stabilizes.
+Results differ, because the forces in 0.0.11 were wrong. See the [changelog](https://github.com/sezna/bigbang/blob/master/bigbang/CHANGELOG.md).

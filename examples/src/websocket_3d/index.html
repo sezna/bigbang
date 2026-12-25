@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>bigbang in 3d</title>
+    <style>
+      body { margin: 0; overflow: hidden; background: #000; }
+      canvas { display: block; cursor: grab; }
+      p { position: fixed; top: 0; left: 1em; color: #999; font: 14px sans-serif; }
+    </style>
+  </head>
+  <body>
+    <canvas id="canvas"></canvas>
+    <p id="status">Connecting…</p>
+    <script>
+      const canvas = document.getElementById("canvas");
+      const status = document.getElementById("status");
+      const ctx = canvas.getContext("2d");
+      let state = new Float32Array();
+      let yaw = 0.5;
+      let pitch = 1.1;
+      let distance = 600;
+
+      function resize() {
+        canvas.width = innerWidth;
+        canvas.height = innerHeight;
+      }
+      addEventListener("resize", resize);
+      resize();
+
+      canvas.addEventListener("pointerdown", (e) => canvas.setPointerCapture(e.pointerId));
+      canvas.addEventListener("pointermove", (e) => {
+        if (e.buttons & 1) {
+          yaw += e.movementX * 0.005;
+          pitch += e.movementY * 0.005;
+        }
+      });
+      canvas.addEventListener(
+        "wheel",
+        (e) => {
+          e.preventDefault();
+          distance = Math.min(5000, Math.max(50, distance * Math.exp(e.deltaY * 0.001)));
+        },
+        { passive: false },
+      );
+
+      function draw() {
+        const [sinYaw, cosYaw] = [Math.sin(yaw), Math.cos(yaw)];
+        const [sinPitch, cosPitch] = [Math.sin(pitch), Math.cos(pitch)];
+        const balls = [];
+        for (let i = 0; i < state.length; i += 4) {
+          const x = state[i] * cosYaw - state[i + 1] * sinYaw;
+          const across = state[i] * sinYaw + state[i + 1] * cosYaw;
+          const y = across * cosPitch - state[i + 2] * sinPitch;
+          const depth = across * sinPitch + state[i + 2] * cosPitch + distance;
+          if (depth > 1) balls.push({ x, y, depth, radius: state[i + 3] });
+        }
+        // Draw the farthest first, so that nearer ones cover them.
+        balls.sort((a, b) => b.depth - a.depth);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        for (const ball of balls) {
+          const scale = canvas.height / ball.depth;
+          const light = Math.min(75, Math.max(25, (45 * distance) / ball.depth));
+          ctx.fillStyle = `hsl(${20 + ball.radius * 10} 90% ${light}%)`;
+          ctx.beginPath();
+          ctx.arc(
+            canvas.width / 2 + ball.x * scale,
+            canvas.height / 2 + ball.y * scale,
+            Math.max(0.7, ball.radius * scale),
+            0,
+            2 * Math.PI,
+          );
+          ctx.fill();
+        }
+        requestAnimationFrame(draw);
+      }
+      draw();
+
+      function connect() {
+        const socket = new WebSocket(`ws://${location.host}/state`);
+        socket.binaryType = "arraybuffer";
+        socket.onopen = () => (status.textContent = "Drag to rotate, scroll to zoom");
+        socket.onmessage = (e) => (state = new Float32Array(e.data));
+        socket.onclose = () => {
+          status.textContent = "Connecting…";
+          setTimeout(connect, 1000);
+        };
+      }
+      connect();
+    </script>
+  </body>
+</html>

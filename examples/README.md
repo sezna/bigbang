@@ -1,9 +1,15 @@
-# Bigbang Examples
+# Bigbang examples
 
-A set of examples and simulations that can serve as starting points or references.
-S
-## How to Run an Example
-Some examples may have specific instructions on how to run them. In this case, refer to that folder's individual `README.md`. In general, an example can be run with:
+Run an example from anywhere in the repository with:
+
+```bash
+cargo run --release --bin <name>
 ```
-cargo run --bin <EXAMPLE_NAME>
-```
+
+| Name | What it shows |
+| --- | --- |
+| `basic_simulation` | A disc of particles orbiting a heavy body, moved by gravity alone with adaptive time steps. Prints the energy as it goes. |
+| `2d_js` | Gravity and collisions in two dimensions, with a custom `Responsive` type. Open <http://localhost:4001>. |
+| `websocket_3d_server` | Gravity and collisions in three dimensions, streamed over a websocket. Open <http://localhost:3355>, drag to rotate and scroll to zoom. |
+
+The original 3d example was contributed by [Casey Primozic](https://cprimozic.net/).
