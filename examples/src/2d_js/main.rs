@@ -1,250 +1,121 @@
-/// To get some things out of the way, I know this is not ideal rust. This is under-baked,
-/// and an improvisational sketch to demonstrate bigbang's core gravitational tree.
-/// I had three goals:
-///  * the simulation doesn't progress when there are no visitors (wasted effort)
-///  * the simulation, when it is progressing, progresses at a constant rate
-///  * some basic caching
-///
-/// A global lazy static which contains a tuple of when the last simulation ran and
-/// what I returned when that ran achieves caching and the auto-shutdown ability.
-/// When a new request comes in, if the current time is less than x seconds
-/// from when I last advanced the simulation, just return what I did last time.
-/// Otherwise, progress the simulation.
-///
-/// An additional lazy static contains the contents of the entire simulation as global
-/// mutable state. Sigh. To be fair, this was written in about 30 minutes.
-extern crate chrono;
-extern crate iron;
-extern crate mount;
-extern crate rand;
-extern crate router;
-extern crate serde;
-#[macro_use]
-extern crate serde_derive;
-#[macro_use]
-extern crate lazy_static;
-extern crate bigbang;
-extern crate iron_cors;
-extern crate serde_json;
-extern crate staticfile;
+//! Gravity and collisions in two dimensions, inside a box. The page polls for the current state.
 
+use axum::{http::header, response::Html, routing::get, Router};
 use bigbang::{
-    collisions::soft_body, AsEntity, CalculateCollisions, Entity, GravTree, Responsive,
-    SimulationResult,
+    collisions::soft_body, integrators::semi_implicit_euler, AsEntity, Entity, GravTree,
+    Responsive, SimulationResult, Vec3,
 };
-use iron::prelude::*;
-use iron_cors::CorsMiddleware;
-use router::Router;
-use staticfile::Static;
+use serde::Serialize;
+use std::time::Duration;
+use tokio::sync::watch;
 
-use chrono::{DateTime, Utc};
+const TIME_STEP: f64 = 0.002;
+const STEPS_PER_FRAME: usize = 8;
+const FRAME: Duration = Duration::from_millis(16);
+/// Length of the sides of the box.
+const SIZE: f64 = 20.;
+const STIFFNESS: f64 = 500.;
+/// The share of its speed that an entity keeps when it bounces off a wall.
+const BOUNCE: f64 = 0.3;
 
-use iron::typemap::Key;
-use iron::{status, Request, Response};
-use mount::Mount;
-use std::sync::RwLock;
-
-const TIME_STEP: f64 = 0.0000002;
-const THETA: f64 = 0.2;
-const MAX_ENTITIES: i32 = 3;
-
-struct State {
-    state: SimulationState,
-}
-
-struct SimulationState {
-    grav_tree: GravTree<MyEntity>,
-    last_time_ran: DateTime<Utc>,
-    last_response: String,
-}
-
-lazy_static! {
-    static ref STATE: RwLock<State> = RwLock::new(State {
-        state: SimulationState {
-            grav_tree: GravTree::new(
-                &Vec::new(),
-                TIME_STEP,
-                MAX_ENTITIES,
-                THETA,
-                CalculateCollisions::Yes
-            ),
-            last_time_ran: Utc::now(),
-            last_response: String::new(),
-        }
-    });
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct MyEntity {
+#[derive(Clone, Serialize)]
+struct Ball {
     x: f64,
     y: f64,
     vx: f64,
     vy: f64,
     radius: f64,
-    color: String,
+    colliding: bool,
 }
-impl AsEntity for MyEntity {
+
+impl AsEntity for Ball {
     fn as_entity(&self) -> Entity {
         Entity {
-            x: self.x,
-            y: self.y,
-            z: 0.,
-            vx: self.vx,
-            vy: self.vy,
-            vz: 0.,
+            position: Vec3::new(self.x, self.y, 0.),
+            velocity: Vec3::new(self.vx, self.vy, 0.),
             radius: self.radius,
-            mass: self.radius,
+            mass: self.radius * 10.,
         }
     }
 }
 
-impl Responsive for MyEntity {
-    fn respond(&self, simulation_result: SimulationResult<MyEntity>, time_step: f64) -> Self {
-        let (ax, ay) = if !simulation_result.collisions.is_empty() {
-            // If there were some collisions, perform collision calculations instead of gravitational onees.
-            let mut ax = 0.;
-            let mut ay = 0.;
-            for other in &simulation_result.collisions {
-                let (collision_ax, collision_ay, _az) = soft_body(self, other, 200000f64);
-                ax += collision_ax;
-                ay += collision_ay;
-            }
-            (ax, ay)
-        } else {
-            // Otherwise, use gravtiational acceleration.
-            let (ax, ay, _) = simulation_result.gravitational_acceleration;
-            (ax, ay)
-        };
-
-        let (mut vx, mut vy) = (self.vx, self.vy);
-
-        // Add the acceleration to the velocity, scaled to the time step
-        vx += ax * time_step;
-        vy += ay * time_step;
-        let (mut x, mut y) = (self.x, self.y);
-
-        // Perform bounds checking on the borders
-        if x - self.radius <= 0.1f64 {
-            vx *= -0.3;
-            x = 0.1f64 + self.radius;
-        } else if x + self.radius >= 19.9f64 {
-            vx *= -0.3;
-            x = 19.9f64 - self.radius;
+impl Responsive for Ball {
+    fn respond(&self, result: SimulationResult<Self>, time_step: f64) -> Self {
+        let mut acceleration = result.gravitational_acceleration;
+        for other in &result.collisions {
+            acceleration += soft_body(self, other.entity, STIFFNESS);
         }
-        if y - self.radius < 0.01f64 {
-            vy *= -0.3;
-            y = 0.01f64 + self.radius;
-        } else if y + self.radius > 19.9f64 {
-            vy *= -0.3;
-            y = 19.9f64 - self.radius;
-        }
-
-        MyEntity {
+        let (position, velocity) = semi_implicit_euler(self, acceleration, time_step);
+        let (x, vx) = bounce(position.x, velocity.x, self.radius);
+        let (y, vy) = bounce(position.y, velocity.y, self.radius);
+        Ball {
+            x,
+            y,
             vx,
             vy,
-            x: x + vx,
-            y: y + vy,
             radius: self.radius,
-            color: if !simulation_result.collisions.is_empty() {
-                "red"
-            } else {
-                "blue"
+            colliding: !result.collisions.is_empty(),
+        }
+    }
+}
+
+/// Keeps a coordinate inside the box, turning the velocity around at the walls.
+fn bounce(position: f64, velocity: f64, radius: f64) -> (f64, f64) {
+    let inside = position.clamp(radius, SIZE - radius);
+    if inside == position {
+        (position, velocity)
+    } else {
+        (inside, -velocity * BOUNCE)
+    }
+}
+
+fn random_ball(radius: f64) -> Ball {
+    Ball {
+        x: rand::random_range(radius..SIZE - radius),
+        y: rand::random_range(radius..SIZE - radius),
+        vx: 0.,
+        vy: 0.,
+        radius,
+        colliding: false,
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let mut balls: Vec<Ball> = (0..100)
+        .map(|_| random_ball(rand::random_range(0.05..0.15)))
+        .collect();
+    balls.extend([random_ball(1.), random_ball(1.)]);
+    let mut tree = GravTree::builder(TIME_STEP)
+        .softening(0.05)
+        .build(balls)
+        .expect("all settings and entities are valid");
+
+    let (sender, receiver) = watch::channel(String::from("[]"));
+    tokio::spawn(async move {
+        let mut frames = tokio::time::interval(FRAME);
+        loop {
+            frames.tick().await;
+            for _ in 0..STEPS_PER_FRAME {
+                tree.advance();
             }
-            .to_string(),
+            let json = serde_json::to_string(tree.entities()).expect("balls are plain data");
+            sender.send_replace(json);
         }
-    }
-}
+    });
 
-impl Key for MyEntity {
-    type Value = MyEntity;
-}
-
-impl MyEntity {
-    pub fn random_entity() -> MyEntity {
-        MyEntity {
-            vx: 0f64,
-            vy: 0f64,
-            x: rand::random::<f64>() * 20f64,
-            y: rand::random::<f64>() * 20f64,
-            radius: rand::random::<f64>() / 10f64,
-            color: String::from("blue"),
-        }
-    }
-}
-
-fn main() {
-    let mut starter_entities: Vec<MyEntity> = (0..20).map(|_| MyEntity::random_entity()).collect();
-    let mut big_boi = MyEntity::random_entity();
-    big_boi.x = 10f64;
-    big_boi.y = 10f64;
-    big_boi.radius = 1f64;
-    starter_entities.push(big_boi);
-    let mut big_boi_2 = MyEntity::random_entity();
-    big_boi_2.x = 7f64;
-    big_boi_2.y = 7f64;
-    big_boi_2.radius = 1f64;
-    big_boi_2.color = "green".to_string();
-    starter_entities.push(big_boi_2);
-    let grav_tree = bigbang::GravTree::new(
-        &mut starter_entities,
-        TIME_STEP,
-        MAX_ENTITIES,
-        THETA,
-        CalculateCollisions::No,
-    );
-
-    println!("initializing simulation...");
-    {
-        STATE.write().unwrap().state = SimulationState {
-            grav_tree,
-            last_time_ran: Utc::now(),
-            last_response: String::new(),
-        };
-    }
-    let mut router = Router::new();
-    router.get("/", move |_r: &mut Request| simulation(), "home");
-
-    let mut chain = Chain::new(router);
-    let cors_middleware = CorsMiddleware::with_allow_any();
-    chain.link_around(cors_middleware);
-
-    // Find the path of the JS visualization file to serve.
-    let project_directory = env!("CARGO_MANIFEST_DIR");
-    println!("project dir is {}", project_directory);
-    let files_path = format!("{}{}", project_directory, "/src/2d_js/visualize.html");
-    println!("Serving {}", files_path);
-    let mut mount = Mount::new();
-    mount
-        .mount("/api", chain)
-        .mount("/", Static::new(files_path));
-
-    println!("Browse to http://localhost:4001 to heat up your computer.");
-    Iron::new(mount)
-        .http("localhost:4001")
-        .expect("unable to mount server");
-}
-
-fn simulation() -> IronResult<Response> {
-    {
-        if Utc::now()
-            .signed_duration_since(STATE.read().unwrap().state.last_time_ran)
-            .num_milliseconds()
-            < 30
-        {
-            return Ok(Response::with((
-                status::Ok,
-                STATE.read().unwrap().state.last_response.clone(),
-            )));
-        }
-    }
-    let grav_tree = STATE.read().unwrap().state.grav_tree.time_step();
-
-    let resp_data = serde_json::to_string(&grav_tree.as_vec()).unwrap();
-
-    STATE.write().unwrap().state = SimulationState {
-        grav_tree,
-        last_time_ran: Utc::now(),
-        last_response: resp_data.clone(),
-    };
-    Ok(Response::with((status::Ok, resp_data)))
+    let app = Router::new()
+        .route("/", get(Html(include_str!("visualize.html"))))
+        .route(
+            "/api",
+            get(move || async move {
+                let json = receiver.borrow().clone();
+                ([(header::CONTENT_TYPE, "application/json")], json)
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:4001")
+        .await
+        .expect("port 4001 should be free");
+    println!("Open http://localhost:4001 to watch the simulation.");
+    axum::serve(listener, app).await.expect("server failed");
 }

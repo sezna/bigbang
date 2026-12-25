@@ -1,81 +1,38 @@
-<!DOCTYPE html >
-<html >
+<!DOCTYPE html>
+<html lang="en">
   <head>
-    <meta http-equiv="X-UA-Compatible" content="chrome=1" />
-    <meta http-equiv="Content-Type" content="text/html;charset=utf-8" />
-    <title>3D Scatter Plot</title>
-    <script type="text/javascript" src="https://cdn.jsdelivr.net/npm/chart.js@2.8.0/dist/Chart.min.js"></script>
+    <meta charset="utf-8" />
+    <title>bigbang in 2d</title>
+    <style>
+      body { margin: 0; height: 100vh; display: grid; place-items: center; background: #111; }
+      canvas { width: 95vmin; height: 95vmin; background: #000; border: 1px solid #444; }
+    </style>
   </head>
   <body>
-    <canvas id="divPlot"></canvas>
+    <canvas id="canvas" width="1000" height="1000"></canvas>
     <script>
-    Chart.defaults.scale.gridLines.display = false;
+      const canvas = document.getElementById("canvas");
+      const ctx = canvas.getContext("2d");
+      // Must match SIZE in main.rs.
+      const scale = canvas.width / 20;
 
-      let canvas = document.getElementById("divPlot");
-      var ctx = canvas.getContext("2d");
-      setInterval(fetchDataAndUpdateChart, 10);
-
-  function fillCtxWithPoints(ctx, xy_data, radii, backgroundColors) {
-      var myChart = new Chart(ctx, {
-        type: 'scatter',
-        data: {
-            datasets: [{
-                label: 'entities',
-                data: xy_data,
-                pointBackgroundColor: backgroundColors,
-                pointRadius: radii
-            }]
-        },
-        options: {
-          tooltips: {enabled: false},
-          hover: {mode: null},
-          animation: false,
-            scales: {
-                yAxes: [{
-                    ticks: {
-                        beginAtZero: true,
-                        min: 0,
-                        max: 20 * 75
-                    }
-                }],
-                xAxes: [{
-                  ticks: { 
-                    min: 0,
-                    max: 20 * 75
-                  }
-                }]
-            }
-        }
-      })
-  }
-  function fetchDataAndUpdateChart() {
-    fetch("/api", { method: 'GET',
-        headers: { "Content-Type": "application/json; charset=utf-8" }
-      })
-        .then(res => res.json())
-        .then(data => {
-          let xy_data = [];
-          let radii = [];
-          let background_colors = [];
-          for (let i = 0; i < data.length; i++) {
-            xy_data.push({x: data[i].x * 75, y: data[i].y * 75});
-            radii.push(data[i].radius * 75);
-            background_colors.push(data[i].color);
+      async function draw() {
+        try {
+          const balls = await (await fetch("/api")).json();
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          for (const ball of balls) {
+            ctx.fillStyle = ball.colliding ? "#ff7043" : "#4fc3f7";
+            ctx.beginPath();
+            ctx.arc(ball.x * scale, ball.y * scale, ball.radius * scale, 0, 2 * Math.PI);
+            ctx.fill();
           }
-          fillCtxWithPoints(ctx, xy_data, radii, background_colors);
-        })
-        .catch(err => {
-          console.log("sorry, there are no results for your search", err);
-        });
-    }
-
-    </script>
-    <style>
-      #divPlot {
-          width: 1000px;
-          height: 1000px;
+          requestAnimationFrame(draw);
+        } catch (error) {
+          // The server is gone. Try again later.
+          setTimeout(draw, 1000);
+        }
       }
-
-    </style>
+      draw();
+    </script>
   </body>
 </html>

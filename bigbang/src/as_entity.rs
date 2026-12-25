@@ -1,12 +1,29 @@
-use crate::entity::Entity;
+use crate::{Entity, Vec3};
 
-/// [[GravTree]] works with any type which implements [[AsEntity]] and [[Responsive]]. In order to implement [[AsEntity]],
-/// a type must be able to represent itself as a gravitational spatial entity. This, simply, entails
-/// constructing an [[Entity]] from the type, and defining how to add acceleration to the velocity of your type.
+/// A type that can represent itself as a gravitational body.
 ///
-/// More generally, this entails that a type must contain, or be able to derive, its velocity, position,
-/// radius and mass, and it must be able to respond to acceleration impulses in the form of triples of `f64`s.
+/// Implement it by hand, or derive it for a struct with `f64` fields `radius` and `mass` and either
+/// [`Vec3`] fields `position` and `velocity`, or `f64` fields `x`, `y`, `z`, `vx`, `vy` and `vz`.
+///
+/// If you depend on this crate under another name, tell the derive macro with
+/// `#[bigbang(crate = "other_name")]`.
 pub trait AsEntity {
-    /// Return an [[Entity]] representation of your struct.
+    /// Return an [`Entity`] representation of your struct.
     fn as_entity(&self) -> Entity;
+}
+
+/// A type whose motion the built-in integrators can update, such as
+/// [`GravTree::leapfrog_step`](crate::GravTree::leapfrog_step).
+///
+/// It can be derived for the same structs as [`AsEntity`].
+pub trait Integrate: AsEntity {
+    /// Replace the position and velocity.
+    fn set_motion(&mut self, position: Vec3, velocity: Vec3);
+}
+
+impl Integrate for Entity {
+    fn set_motion(&mut self, position: Vec3, velocity: Vec3) {
+        self.position = position;
+        self.velocity = velocity;
+    }
 }

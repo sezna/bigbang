@@ -1,22 +1,34 @@
-//! For more details on usage, see [the README](https://github.com/sezna/blob/master/README.md).
-extern crate either;
-extern crate rayon;
+//! Gravitational n-body simulation with collisions, using a k-d tree.
+//!
+//! Create a [`GravTree`] from your own type and advance it. Your type needs to implement
+//! [`AsEntity`], and either [`Integrate`] to be moved by gravity alone, or [`Responsive`] to decide
+//! for itself how to respond to gravity and collisions.
+//!
+//! See [the README](https://github.com/sezna/bigbang/blob/master/bigbang/README.md) for a longer
+//! introduction.
+
 mod as_entity;
-mod dimension;
+pub mod collisions;
+mod config;
+mod diagnostics;
 mod entity;
 mod grav_tree;
-mod node;
+mod gravity;
+pub mod integrators;
 mod responsive;
-mod simulation_result;
-mod utilities;
+mod tree;
+mod vec3;
 
-use dimension::Dimension;
-use node::Node;
-/*  public-facing entry points */
-pub use as_entity::AsEntity;
-pub use bigbang_derive::AsEntity;
-pub use entity::{CalculateCollisions, Entity};
+pub use as_entity::{AsEntity, Integrate};
+pub use bigbang_derive::{AsEntity, Integrate};
+pub use config::{BuildError, GravTreeBuilder, Multipole};
+pub use diagnostics::Diagnostics;
+pub use entity::{Entity, EntityId};
 pub use grav_tree::GravTree;
-pub use responsive::Responsive;
-pub use simulation_result::SimulationResult;
-pub mod collisions;
+pub use responsive::{Collision, Responsive, SimulationResult};
+pub use vec3::Vec3;
+
+/// Compiles and runs the code in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
